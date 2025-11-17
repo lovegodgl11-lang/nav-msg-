@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en" class=""><head><script>window.livecodes = window.livecodes || {};</script><title>Msg send </title><meta name="title" content="Msg send "><meta name="description" content="Outstanding balance stitching orders "><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="stylesheet" href="./style.css"><script src="https://cdn.jsdelivr.net/npm/es-module-shims@1.10.0/dist/es-module-shims.js" async=""></script><script type="importmap">{
+  "imports": {}
+}</script></head><body>
+
+
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Outstanding Payment Reminders</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.15.0/firebase-database-compat.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f1f5f9;
+        }
+        .table-container {
+            max-height: 60vh;
+            overflow-y: auto;
+        }
+        thead th {
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+        .modal {
+            background-color: rgba(0,0,0,0.5);
+            transition: opacity 0.2s ease-in-out;
+        }
+    </style>
+
+
+
+    <div class="max-w-4xl mx-auto bg-white p-6 rounded-lg shadow-lg">
+        <h1 class="text-3xl font-bold text-slate-800 mb-2">Payment Reminders</h1>
+        <p class="text-slate-500 mb-6">View customers with outstanding balances and send them WhatsApp reminders.</p>
+        
+        <div class="mb-6 space-y-3 p-4 border rounded-lg bg-gray-50">
+            <div>
+                <label for="whatsapp-message-template" class="block text-sm font-medium text-gray-700">WhatsApp Message Template</label>
+                <textarea id="whatsapp-message-template" rows="4" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"></textarea>
+                <p class="text-xs text-gray-500 mt-1">Use {customerName} and {outstandingAmount} as placeholders.</p>
+            </div>
+            <div class="text-right">
+                 <button id="send-reminders-btn" class="bg-green-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-700 disabled:opacity-50" disabled="">Send WhatsApp Reminders to Selected</button>
+            </div>
+        </div>
+
+        <div class="table-container border rounded-lg">
+            <table class="w-full">
+                <thead class="bg-slate-100">
+                    <tr class="border-b-2 border-slate-200">
+                        <th class="p-3 text-left w-10"><input type="checkbox" id="select-all-checkbox" aria-label="Select all customers"></th>
+                        <th class="p-3 text-left text-sm font-semibold text-slate-600">Customer</th>
+                        <th class="p-3 text-left text-sm font-semibold text-slate-600">Mobile</th>
+                        <th class="p-3 text-right text-sm font-semibold text-slate-600">Outstanding Amount</th>
+                    </tr>
+                </thead>
+                <tbody id="customers-tbody">
+                    <tr><td colspan="4" class="text-center p-8 text-gray-500">Loading customer balances...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    
+    <!-- Sending Modal -->
+    <div id="sending-modal" class="fixed inset-0 z-50 items-center justify-center p-4 hidden modal">
+        <div class="bg-white rounded-lg shadow-xl w-full max-w-2xl flex flex-col max-h-[90vh]">
+            <div class="p-4 border-b flex justify-between items-center">
+                <h3 id="modal-title" class="text-xl font-bold">Send Reminders</h3>
+                <button id="modal-close-btn" class="text-gray-500 hover:text-gray-800 text-2xl">×</button>
+            </div>
+            <div id="modal-customer-list" class="flex-grow overflow-y-auto p-4 space-y-2">
+                <!-- Customer list will be populated here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="hidden fixed bottom-5 right-5 bg-gray-900 text-white py-2 px-4 rounded-lg shadow-lg"></div>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyC0_DQIiyaVQllFH4pxH1Dm3r2kFXXoOgc",
+            authDomain: "navrosetailorapp.firebaseapp.com",
+            databaseURL: "https://navrosetailorapp-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "navrosetailorapp"
+        };
+        
+        let db;
+
+        function showToast(message) {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.classList.remove('hidden');
+            setTimeout(() => toast.classList.add('hidden'), 3000);
+        }
+
+        async function fetchAndCalculateBalances() {
+            const customersSnap = await db.ref('customers').once('value');
+            const ordersSnap = await db.ref('orders').once('value');
+
+            const customers = customersSnap.val() || {};
+            const orders = ordersSnap.val() || {};
+
+            const customerData = {};
+            Object.values(customers).forEach(c => {
+                if (c.mobile) {
+                    customerData[c.mobile] = {
+                        name: c.name,
+                        mobile: c.mobile,
+                        balance: 0
+                    };
+                }
+            });
+
+            Object.values(orders).forEach(order => {
+                const mobile = order.customerMobile;
+                if (!mobile) return;
+                
+                if (!customerData[mobile]) {
+                     customerData[mobile] = {
+                        name: order.customerName,
+                        mobile: mobile,
+                        balance: 0
+                    };
+                }
+
+                let totalCharges = 0;
+                if (order.type === 'stitching' && order.items) {
+                    totalCharges = order.items.reduce((sum, item) => sum + (parseFloat(item.charges) || 0), 0);
+                } else if (order.type === 'alteration') {
+                    totalCharges = parseFloat(order.charges) || 0;
+                } else {
+                    totalCharges = parseFloat(order.totalAmount) || 0;
+                }
+                
+                const advancePaid = parseFloat(order.advancePaid) || 0;
+                const receivedPayment = parseFloat(order.receivedPayment) || 0;
+                const totalPaid = Math.max(advancePaid, receivedPayment);
+
+                const outstanding = totalCharges - totalPaid;
+                if (outstanding > 0) {
+                    customerData[mobile].balance += outstanding;
+                }
+            });
+
+            return Object.values(customerData).filter(c => c.balance > 0.01);
+        }
+
+        function renderTable(outstandingCustomers) {
+            const tbody = document.getElementById('customers-tbody');
+            const defaultMessage = `Hello {customerName}, this is a friendly reminder from Navrose Stitching Point regarding your outstanding payment of Rs. {outstandingAmount}. Please contact us to settle the balance. Thank you!`;
+            document.getElementById('whatsapp-message-template').value = defaultMessage;
+
+            if (outstandingCustomers.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="4" class="text-center p-8 text-gray-500">No outstanding payments found.</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = outstandingCustomers
+                .sort((a, b) => b.balance - a.balance)
+                .map(cust => `
+                <tr class="border-b hover:bg-slate-50">
+                    <td class="p-3"><input type="checkbox" class="customer-checkbox" data-mobile="${cust.mobile}" data-name="${cust.name}" data-balance="${cust.balance.toFixed(2)}"></td>
+                    <td class="p-3 font-medium">${cust.name}</td>
+                    <td class="p-3 text-gray-600">${cust.mobile}</td>
+                    <td class="p-3 text-right font-mono font-semibold text-red-600">₹${cust.balance.toFixed(2)}</td>
+                </tr>
+            `).join('');
+
+            attachEventListeners();
+        }
+        
+        function openSendingModal(selectedCustomers) {
+            const modal = document.getElementById('sending-modal');
+            const modalList = document.getElementById('modal-customer-list');
+            const modalTitle = document.getElementById('modal-title');
+            const messageTemplate = document.getElementById('whatsapp-message-template').value;
+
+            modalTitle.textContent = `Send Reminders to ${selectedCustomers.length} Customer(s)`;
+            
+            modalList.innerHTML = selectedCustomers.map(cust => {
+                return `
+                <div class="flex items-center justify-between p-3 bg-slate-50 rounded-lg border">
+                    <div>
+                        <p class="font-semibold">${cust.name}</p>
+                        <p class="text-sm text-slate-600">${cust.mobile} - <span class="font-mono text-red-600">₹${cust.balance}</span></p>
+                    </div>
+                    <button class="send-single-btn bg-green-500 text-white font-semibold py-1 px-4 rounded-md hover:bg-green-600"
+                        data-mobile="${cust.mobile}"
+                        data-name="${cust.name}"
+                        data-balance="${cust.balance}">
+                        Send
+                    </button>
+                </div>
+                `;
+            }).join('');
+            
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            modalList.addEventListener('click', function(e) {
+                if (e.target && e.target.classList.contains('send-single-btn')) {
+                    const button = e.target;
+                    const { mobile, name, balance } = button.dataset;
+
+                    let message = messageTemplate
+                        .replace(/{customerName}/g, name)
+                        .replace(/{outstandingAmount}/g, balance);
+
+                    const formattedMobile = `91${mobile.replace(/\\D/g, '').slice(-10)}`;
+                    const whatsappUrl = `https://wa.me/${formattedMobile}?text=${encodeURIComponent(message)}`;
+                    window.open(whatsappUrl, '_blank');
+
+                    button.textContent = 'Sent ✔';
+                    button.disabled = true;
+                    button.classList.remove('bg-green-500', 'hover:bg-green-600');
+                    button.classList.add('bg-gray-400', 'cursor-not-allowed');
+                }
+            });
+        }
+
+        function attachEventListeners() {
+            const selectAllCheckbox = document.getElementById('select-all-checkbox');
+            const customerCheckboxes = document.querySelectorAll('.customer-checkbox');
+            const sendBtn = document.getElementById('send-reminders-btn');
+            const modal = document.getElementById('sending-modal');
+            const modalCloseBtn = document.getElementById('modal-close-btn');
+
+            const updateSendButtonState = () => {
+                const anyChecked = [...customerCheckboxes].some(checkbox => checkbox.checked);
+                sendBtn.disabled = !anyChecked;
+            };
+
+            if (selectAllCheckbox) {
+                selectAllCheckbox.addEventListener('change', (e) => {
+                    customerCheckboxes.forEach(checkbox => {
+                        checkbox.checked = e.target.checked;
+                    });
+                    updateSendButtonState();
+                });
+            }
+
+            customerCheckboxes.forEach(checkbox => {
+                checkbox.addEventListener('change', updateSendButtonState);
+            });
+
+            sendBtn.addEventListener('click', () => {
+                const selectedCheckboxes = document.querySelectorAll('.customer-checkbox:checked');
+                if (selectedCheckboxes.length === 0) {
+                    showToast("Please select at least one customer.");
+                    return;
+                }
+                const selectedCustomers = Array.from(selectedCheckboxes).map(cb => cb.dataset);
+                openSendingModal(selectedCustomers);
+            });
+            
+            modalCloseBtn.addEventListener('click', () => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            try {
+                if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+                db = firebase.database();
+                const outstandingCustomers = await fetchAndCalculateBalances();
+                renderTable(outstandingCustomers);
+            } catch (e) {
+                console.error(e);
+                document.getElementById('customers-tbody').innerHTML = `<tr><td colspan="4" class="text-center p-8 text-red-500">Failed to load data. Check Firebase connection.</td></tr>`;
+                alert("Firebase connection failed.");
+            }
+        });
+    </script>
+
+
+
+<script src="./script.js"></script></body></html>
